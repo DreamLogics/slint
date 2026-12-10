@@ -1,0 +1,154 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+struct Address {
+    street: string,
+    city: string?,
+}
+
+struct Person {
+    name: string,
+    age: int?,
+    address: Address?,
+}
+
+global Settings {
+    in-out property <int?> limit;
+}
+
+export component TestCase {
+    in-out property <int?> count;
+    in-out property <Person?> person;
+    in property <[Person?]> people;
+    in property <[Person]> members;
+
+    callback notify();
+    pure callback check() -> bool;
+    function helper() -> bool {
+        return true;
+    }
+
+    // A `null` check narrows in the branch it guards
+    out property <int> true-branch: count != null ? count : 0;
+    out property <int> false-branch: count == null ? 0 : count;
+    out property <int> reversed: null != count ? count : 0;
+    out property <int> negated: !(count == null) ? count : 0;
+    out property <bool> and: count != null && count > 0;
+    out property <bool> or: count == null || count > 0;
+    out property <bool> and-chain: count != null && person != null && count > person.name.character-count;
+    out property <string> fields: person != null && person.address != null ? person.address.street : "";
+    out property <string> nested: person != null && person.address != null && person.address.city != null ? person.address.city : "";
+    out property <int> qualified: self.count != null ? root.count + count : 0;
+    out property <int> global-property: Settings.limit != null ? Settings.limit : 0;
+    out property <int?> still-optional: count != null ? count ?? 1 : null;
+    out property <bool> compare-again: count != null && count != null;
+    out property <int> unwrap-narrowed: count != null ? count! : 0;
+    // A binding can't assign, so a function call doesn't end the narrowing
+    out property <bool> pure-binding: count != null && helper() && count > 0;
+
+    // Narrowing ends outside the branch
+    out property <int> wrong-branch: count != null ? 0 : count;
+//                                   >                        <error{Cannot convert float? to int. Use '??' to provide a fallback value, or '!' to unwrap the value}
+    out property <bool> after-or: (count != null || helper()) && count > 0;
+//                                                               >       <error{Values of type float? cannot be compared}
+    // A '!' doesn't check for 'null'
+    out property <int> forced: count! != null ? count : 0;
+//                             >                         <error{Cannot convert float? to int. Use '??' to provide a fallback value, or '!' to unwrap the value}
+    // Array indexing and calls don't narrow
+    out property <string> indexed: people[0] != null ? people[0].name : "";
+//                                                               >  <error{Cannot access the field 'name' of Person?}
+    // A conditional element doesn't narrow
+    if count != null: Text {
+        text: count;
+//            >    <error{Cannot convert int? to string. Use '??' to provide a fallback value, or '!' to unwrap the value}
+    }
+
+    for item in people: Text {
+        text: item != null ? item.name : "";
+    }
+
+    for member in members: Rectangle {
+        property <int?> age <=> member.age;
+        callback grow();
+        // The model may not store the assigned value
+        grow => {
+            age = 1;
+            debug(age + 1);
+//                >  <error{Cannot convert int? to float. Use '??' to provide a fallback value, or '!' to unwrap the value}
+        }
+    }
+
+    function parameter(p: Person?) -> string {
+        if (p == null) {
+            return "";
+        }
+        return p.name;
+    }
+    function local() -> int {
+        let x: int? = count;
+        if (x == null) {
+            return 0;
+        }
+        return x;
+    }
+    function else-if(a: int?, b: int?) -> int {
+        if (a == null) {
+            return 0;
+        } else if (b == null) {
+            return 1;
+        }
+        return a + b;
+    }
+    function fall-through(a: int?) -> int {
+        if (a != null) {
+            debug(a);
+        }
+        return a;
+//      >       <error{Cannot convert int? to int. Use '??' to provide a fallback value, or '!' to unwrap the value}
+    }
+    function after-block(a: int?) -> int {
+        if (a == null) {
+            debug("null");
+        }
+        return a;
+//      >       <error{Cannot convert int? to int. Use '??' to provide a fallback value, or '!' to unwrap the value}
+    }
+
+    callback handler();
+    handler => {
+        if (count == null) {
+            count = 0;
+        }
+        count += 1;
+        if (count != null) {
+            notify();
+            count += 1;
+//          >    <error{the += operation cannot be done on a int?}
+        }
+        if (count != null && check()) {
+            debug(count + 1);
+        }
+        if (count != null && helper() && count > 0) {
+//                                       >       <error{Values of type float? cannot be compared}
+            debug("impure");
+        }
+        if (person != null && person.address != null) {
+            person.name = "a";
+            person.age = 3;
+            debug(person.age + 1, person.address.street);
+            person.address = null;
+            debug(person.address.street);
+//                               >    <error{Cannot access the field 'street' of Address?}
+        }
+        if (count != null) {
+            person = null;
+            debug(count + 1);
+//                >    <error{Cannot convert int? to float. Use '??' to provide a fallback value, or '!' to unwrap the value}
+        }
+        if (count != null) {
+            count = null;
+        }
+        debug(count + 1);
+//            >    <error{Cannot convert int? to float. Use '??' to provide a fallback value, or '!' to unwrap the value}
+    }
+}

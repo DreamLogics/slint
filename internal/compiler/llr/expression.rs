@@ -210,10 +210,12 @@ pub enum Expression {
     },
 
     /// `base!`: the value of the `T?` `base`.
-    /// Without a value, it's the default value of `T`,
-    /// and debug builds and the interpreter print a warning.
+    /// Without a value, it's the default value of `T`.
+    /// Unless `checked` is set, debug builds and the interpreter then print a warning.
     Unwrap {
         base: Box<Expression>,
+        /// Whether the compiler checked that `base` isn't `null`, such as for a narrowed read.
+        checked: bool,
     },
 
     /// `base ?? fallback`: the value of the `T?` `base`, or `fallback` if it has no value.
@@ -600,7 +602,7 @@ impl Expression {
             Self::SliceIndexAssignment { .. } => Type::Void,
             Self::BinaryExpression { lhs, rhs: _, op } => binary_expression_ty(*op, || lhs.ty(ctx)),
             Self::UnaryOp { sub, .. } => sub.ty(ctx),
-            Self::Unwrap { base } => match base.ty(ctx) {
+            Self::Unwrap { base, .. } => match base.ty(ctx) {
                 Type::Optional(inner) => (*inner).clone(),
                 _ => Type::Invalid,
             },
@@ -687,7 +689,7 @@ macro_rules! visit_impl {
             Expression::UnaryOp { sub, .. } => {
                 $visitor(sub);
             }
-            Expression::Unwrap { base } => {
+            Expression::Unwrap { base, .. } => {
                 $visitor(base);
             }
             Expression::NullCoalesce { base, fallback } => {

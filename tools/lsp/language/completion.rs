@@ -331,7 +331,7 @@ pub(crate) fn completion_at(
         if offset >= dot.text_range().end() {
             return with_lookup_ctx(document_cache, node, Some(offset), |ctx| {
                 let base = Expression::from_expression_node(member_access.Expression(), ctx);
-                completion_items_from_lookup(&base, ctx, snippet_support)
+                completion_items_from_lookup(&optional_value(base), ctx, snippet_support)
             });
         }
     } else if let Some(q) = syntax_nodes::QualifiedName::new(node.clone()) {
@@ -388,7 +388,7 @@ pub(crate) fn completion_at(
                     }
                     let first = i_slint_compiler::parser::normalize_identifier(first?.text());
                     let global = i_slint_compiler::lookup::global_lookup();
-                    let mut expr_it = global.lookup(ctx, &first)?;
+                    let mut expr_it = optional_value(global.lookup(ctx, &first)?);
                     let mut has_dot = false;
                     for t in it {
                         has_dot |= t.kind() == SyntaxKind::Dot;
@@ -400,7 +400,7 @@ pub(crate) fn completion_at(
                         }
                         has_dot = false;
                         let str = i_slint_compiler::parser::normalize_identifier(t.text());
-                        expr_it = expr_it.lookup(ctx, &str)?;
+                        expr_it = optional_value(expr_it.lookup(ctx, &str)?);
                     }
                     has_dot.then(|| completion_items_from_lookup(&expr_it, ctx, snippet_support))
                 })?;
@@ -977,6 +977,19 @@ fn resolve_expression_scope(
         );
     }
     Some(r)
+}
+
+/// The value of `base` if it's a `T?`, whose members a `null` check makes available.
+fn optional_value(base: impl Into<LookupResult>) -> LookupResult {
+    match base.into() {
+        LookupResult::Expression { expression, deprecated }
+            if matches!(expression.ty(), Type::Optional(_)) =>
+        {
+            let expression = Expression::Unwrap { base: Box::new(expression), checked: true };
+            LookupResult::Expression { expression, deprecated }
+        }
+        base => base,
+    }
 }
 
 /// The completion items for everything `obj` exposes
@@ -1716,6 +1729,13 @@ mod tests {
         let res = get_completions_experimental("component Foo { property <in🔺?> alpha; }")
             .unwrap_or_default();
         assert!(res.iter().any(|ci| ci.label == "int"));
+    }
+
+    #[test]
+    fn in_narrowed_optional() {
+        let source = "struct Address { street: string } struct User { name: string, address: Address? } component Foo { property <User?> user; property <string> beta: user != null ? user.🔺; }";
+        let res = get_completions_experimental(source).unwrap_or_default();
+        assert!(res.iter().any(|ci| ci.label == "address"), "{res:?}");
     }
 
     #[test]

@@ -145,6 +145,12 @@ fn binary_operator_chain() {
 }
 
 #[test]
+fn logical_operator_chain() {
+    let chain = vec!["v > 0"; 120].join(" && ");
+    compile_on_small_stack(component(&format!("out property <int> o: {chain} ? 1 : 0;")));
+}
+
+#[test]
 fn method_call_chain() {
     let chain = ".abs()".repeat(45);
     compile_on_small_stack(component(&format!("out property <float> o: v{chain};")));

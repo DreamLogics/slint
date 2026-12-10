@@ -3852,7 +3852,11 @@ fn compile_expression(expr: &Expression, ctx: &EvaluationContext) -> TokenStream
         }
         Expression::BoolLiteral(b) => quote!(#b),
         Expression::NullLiteral => quote!(sp::None),
-        Expression::Unwrap { base } => (|| {
+        Expression::Unwrap { base, checked: true } => {
+            let base = compile_expression_to_value(base, ctx);
+            quote!(#base.unwrap_or_default())
+        }
+        Expression::Unwrap { base, checked: false } => (|| {
             let base = compile_expression_to_value(base, ctx);
             let context = access_context(ctx);
             quote!(match #base {

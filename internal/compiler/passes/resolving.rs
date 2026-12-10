@@ -33,7 +33,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod narrowing;
 mod remove_noop;
+
+pub(crate) use narrowing::NarrowPath;
 
 /// This represents a scope for the Component, where Component is the repeated component, but
 /// does not represent a component in the .slint file
@@ -51,6 +54,20 @@ fn resolve_expression(
     diag: &mut BuildDiagnostics,
 ) {
     if let Expression::Uncompiled(node) = expr.ignore_debug_hooks() {
+        // Bindings and `pure` functions can't assign properties, so narrowing lasts for their whole body.
+        let pure_context = !elem.borrow().is_legacy_syntax
+            && match node.kind() {
+                SyntaxKind::CallbackConnection | SyntaxKind::Function => {
+                    property_name.is_some_and(|name| {
+                        elem.borrow()
+                            .lookup_property(name, PropertyLookupMode::InternalName)
+                            .declared_pure
+                            .unwrap_or(false)
+                    })
+                }
+                SyntaxKind::PropertyChangedCallback => false,
+                _ => property_name.is_none() || property_type.is_property_type(),
+            };
         let mut lookup_ctx = LookupCtx {
             property_name,
             property_type,
@@ -65,6 +82,8 @@ fn resolve_expression(
             local_variables: Vec::new(),
             expected_type_probe: None,
             value_discarded: false,
+            narrowed: Vec::new(),
+            pure_context,
         };
         lookup_ctx.expected_type = lookup_ctx.return_type().clone();
 
@@ -604,6 +623,7 @@ impl Expression {
 
         // we can get the last scope exists, because each codeblock creates a new scope and we are inside a codeblock here by necessity
         ctx.local_variables.last_mut().unwrap().push((name.clone(), ty.clone()));
+        ctx.declare_local_for_narrowing(&name);
 
         let value = Box::new(value.maybe_convert_to(
             ty.clone(),
@@ -1993,13 +2013,15 @@ impl Expression {
             LookupResultCallable::Callable(c) => c,
             LookupResultCallable::Macro(mac) => {
                 arguments.extend(convert_args(ctx, &[]));
-                return crate::builtin_macros::lower_macro(
+                let expr = crate::builtin_macros::lower_macro(
                     mac,
                     &source_location,
                     arguments.into_iter(),
                     ctx.diag,
                     &ctx.symbol_counters,
                 );
+                ctx.invalidate_narrowing(&expr);
+                return expr;
             }
             LookupResultCallable::MemberFunction { member, base, source_node } => {
                 arguments.push((base, source_node));
@@ -2008,13 +2030,15 @@ impl Expression {
                     LookupResultCallable::Callable(c) => c,
                     LookupResultCallable::Macro(mac) => {
                         arguments.extend(convert_args(ctx, &[]));
-                        return crate::builtin_macros::lower_macro(
+                        let expr = crate::builtin_macros::lower_macro(
                             mac,
                             &source_location,
                             arguments.into_iter(),
                             ctx.diag,
                             &ctx.symbol_counters,
                         );
+                        ctx.invalidate_narrowing(&expr);
+                        return expr;
                     }
                     LookupResultCallable::MemberFunction { .. } => {
                         unreachable!()
@@ -2074,7 +2098,13 @@ impl Expression {
             }
         };
 
-        Expression::FunctionCall { function, arguments, source_location: Some(source_location) }
+        let expr = Expression::FunctionCall {
+            function,
+            arguments,
+            source_location: Some(source_location),
+        };
+        ctx.invalidate_narrowing(&expr);
+        expr
     }
 
     fn from_member_access_node(
@@ -2095,8 +2125,7 @@ impl Expression {
         ctx: &mut LookupCtx,
     ) -> Expression {
         let (lhs_n, rhs_n) = node.Expression();
-        let mut lhs =
-            ctx.without_expected_type(|ctx| Self::from_expression_node(lhs_n.clone(), ctx));
+        let lhs = ctx.without_expected_type(|ctx| Self::from_expression_node(lhs_n.clone(), ctx));
         let op = node
             .children_with_tokens()
             .find_map(|n| match n.kind() {
@@ -2108,6 +2137,8 @@ impl Expression {
                 _ => None,
             })
             .unwrap_or('_');
+        // `=` can assign `null` to a narrowed `T?`.
+        let mut lhs = if op == '=' { narrowing::without_narrowing(lhs) } else { lhs };
         if lhs.ty() != Type::Invalid {
             lhs.try_set_rw(ctx, if op == '=' { "Assignment" } else { "Self assignment" }, &node);
         }
@@ -2128,6 +2159,14 @@ impl Expression {
             }
         };
         let rhs = Self::from_expression_node_as(rhs_n, expected_ty, ctx);
+        let assigns_value = match &rhs {
+            _ if op != '=' => !matches!(lhs.ty(), Type::Optional(_)),
+            Expression::Cast { from, to: Type::Optional(_) } => {
+                !matches!(from.ty(), Type::Optional(_) | Type::Null)
+            }
+            _ => false,
+        };
+        ctx.narrow_assignment(&lhs, assigns_value);
         Expression::SelfAssignment {
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
@@ -2169,6 +2208,10 @@ impl Expression {
         #[cfg(feature = "slint-sc")]
         if op == '/' {
             ctx.diag.slint_sc_error("Operator '/'", &node);
+        }
+
+        if matches!(op, '&' | '|') {
+            return Self::from_logical_value_node(node, op, operator, ctx);
         }
 
         let op_class = operator_class(op);
@@ -2264,6 +2307,108 @@ impl Expression {
         }
     }
 
+    /// Resolve `node` as a `bool` condition.
+    /// Also return the narrowed paths for when it's true, and for when it's false.
+    fn from_condition_node(
+        node: syntax_nodes::Expression,
+        ctx: &mut LookupCtx,
+    ) -> (Expression, Vec<NarrowPath>, Vec<NarrowPath>) {
+        let child = node.children().next();
+        match child.as_ref().map(|c| c.kind()) {
+            Some(SyntaxKind::Expression) => {
+                ctx.with_expected_type(Type::Bool, |ctx| record_expected_type_probe(&node, ctx));
+                return Self::from_condition_node(child.unwrap().into(), ctx);
+            }
+            Some(SyntaxKind::UnaryOpExpression)
+                if child.as_ref().unwrap().child_token(SyntaxKind::Bang).is_some() =>
+            {
+                ctx.with_expected_type(Type::Bool, |ctx| record_expected_type_probe(&node, ctx));
+                let unary = syntax_nodes::UnaryOpExpression::from(child.unwrap());
+                let (sub, when_true, when_false) =
+                    Self::from_condition_node(unary.Expression(), ctx);
+                return (
+                    Expression::UnaryOp { sub: Box::new(sub), op: '!' },
+                    when_false,
+                    when_true,
+                );
+            }
+            Some(SyntaxKind::BinaryExpression) => {
+                let binary = syntax_nodes::BinaryExpression::from(child.unwrap());
+                let operator = binary.children_with_tokens().find_map(|n| match n.kind() {
+                    SyntaxKind::AndAnd => Some(('&', n)),
+                    SyntaxKind::OrOr => Some(('|', n)),
+                    _ => None,
+                });
+                if let Some((op, token)) = operator {
+                    ctx.with_expected_type(Type::Bool, |ctx| {
+                        record_expected_type_probe(&node, ctx)
+                    });
+                    return Self::from_logical_expression_node(
+                        binary,
+                        op,
+                        Some(token.to_source_location()),
+                        ctx,
+                    );
+                }
+            }
+            _ => {}
+        }
+        let expr = Self::from_expression_node_as(node, Type::Bool, ctx);
+        let narrowed = ctx.narrowed.clone();
+        match narrowing::null_check(&expr) {
+            Some((paths, true)) => (expr, narrowing::union(narrowed.clone(), paths), narrowed),
+            Some((paths, false)) => (expr, narrowed.clone(), narrowing::union(narrowed, paths)),
+            None => (expr, narrowed.clone(), narrowed),
+        }
+    }
+
+    /// Resolve `lhs && rhs` or `lhs || rhs` as a value rather than a condition.
+    fn from_logical_value_node(
+        node: syntax_nodes::BinaryExpression,
+        op: char,
+        source_location: Option<crate::diagnostics::SourceLocation>,
+        ctx: &mut LookupCtx,
+    ) -> Expression {
+        let (expr, when_true, when_false) =
+            Self::from_logical_expression_node(node, op, source_location, ctx);
+        ctx.narrowed = narrowing::intersection(when_true, &when_false);
+        expr
+    }
+
+    /// Resolve `lhs && rhs` or `lhs || rhs`, like [`Self::from_condition_node`].
+    fn from_logical_expression_node(
+        node: syntax_nodes::BinaryExpression,
+        op: char,
+        source_location: Option<crate::diagnostics::SourceLocation>,
+        ctx: &mut LookupCtx,
+    ) -> (Expression, Vec<NarrowPath>, Vec<NarrowPath>) {
+        let (lhs_n, rhs_n) = node.Expression();
+        let (lhs, lhs_true, lhs_false) = Self::from_condition_node(lhs_n, ctx);
+        // `rhs` only runs if `lhs` doesn't decide the result.
+        let (when_true, when_false);
+        let rhs;
+        if op == '&' {
+            ctx.narrowed = lhs_true;
+            let (e, rhs_true, rhs_false) = Self::from_condition_node(rhs_n, ctx);
+            rhs = e;
+            when_true = rhs_true;
+            when_false = narrowing::intersection(lhs_false, &rhs_false);
+        } else {
+            ctx.narrowed = lhs_false;
+            let (e, rhs_true, rhs_false) = Self::from_condition_node(rhs_n, ctx);
+            rhs = e;
+            when_true = narrowing::intersection(lhs_true, &rhs_true);
+            when_false = rhs_false;
+        }
+        let expr = Expression::BinaryExpression {
+            lhs: Box::new(lhs),
+            rhs: Box::new(rhs),
+            op,
+            source_location,
+        };
+        (expr, when_true, when_false)
+    }
+
     fn from_unaryop_expression_node(
         node: syntax_nodes::UnaryOpExpression,
         ctx: &mut LookupCtx,
@@ -2328,8 +2473,11 @@ impl Expression {
         ) {
             return Expression::Invalid;
         }
+        if let Expression::Unwrap { checked: true, .. } = base {
+            return base;
+        }
         match base.ty() {
-            Type::Optional(_) => Expression::Unwrap { base: Box::new(base) },
+            Type::Optional(_) => Expression::Unwrap { base: Box::new(base), checked: false },
             Type::Invalid => Expression::Invalid,
             ty => {
                 ctx.diag.push_error(
@@ -2348,7 +2496,7 @@ impl Expression {
         ctx: &mut LookupCtx,
     ) -> Expression {
         let (base_n, fallback_n) = node.Expression();
-        let base = Self::from_expression_node(base_n.clone(), ctx);
+        let base = narrowing::without_narrowing(Self::from_expression_node(base_n.clone(), ctx));
         let base_ty = base.ty();
         let fallback = ctx.with_expected_type(base_ty.clone(), |ctx| {
             Self::from_expression_node(fallback_n.clone(), ctx)
@@ -2396,14 +2544,21 @@ impl Expression {
         ctx: &mut LookupCtx,
     ) -> Expression {
         let value_discarded = std::mem::take(&mut ctx.value_discarded);
+        // The narrowed paths at the end of each branch that doesn't return
+        let mut branch_ends = Vec::new();
         // An `else if` chain nests in the false branch: iterate it, so the stack depth stays bounded.
         let mut links = Vec::new();
         let mut node = node;
         let mut false_expr = loop {
             let (condition_n, true_expr_n, false_expr_n) = node.Expression();
-            let condition = Self::from_expression_node_as(condition_n, Type::Bool, ctx);
+            let (condition, when_true, when_false) = Self::from_condition_node(condition_n, ctx);
+            ctx.narrowed = when_true;
             ctx.value_discarded = value_discarded;
             let true_expr = Self::from_expression_node(true_expr_n.clone(), ctx);
+            if !narrowing::always_returns(&true_expr) {
+                branch_ends.push(std::mem::take(&mut ctx.narrowed));
+            }
+            ctx.narrowed = when_false;
             let next = false_expr_n
                 .children()
                 .next()
@@ -2414,7 +2569,11 @@ impl Expression {
             links.push((source_location, condition, true_expr, true_expr_n, false_expr_n.clone()));
             let Some(next) = next else {
                 ctx.value_discarded = value_discarded;
-                break Self::from_expression_node(false_expr_n, ctx);
+                let false_expr = Self::from_expression_node(false_expr_n, ctx);
+                if !narrowing::always_returns(&false_expr) {
+                    branch_ends.push(std::mem::take(&mut ctx.narrowed));
+                }
+                break false_expr;
             };
             // Like `from_expression_node` on its way to the next link
             record_expected_type_probe(&false_expr_n, ctx);
@@ -2446,6 +2605,9 @@ impl Expression {
                 false_expr: Box::new(converted_false_expr),
                 source_location,
             };
+        }
+        if let Some(first) = branch_ends.pop() {
+            ctx.narrowed = branch_ends.iter().fold(first, |a, b| narrowing::intersection(a, b));
         }
         false_expr
     }
@@ -2577,10 +2739,12 @@ impl Expression {
         let internal_arg_name: SmolStr = format!("local_{arg_name}").into();
 
         ctx.local_variables.push(vec![(internal_arg_name.clone(), ty)]);
+        let outer_narrowed = ctx.begin_closure_narrowing(&internal_arg_name);
         let body_expected_type = if has_expected_arg_type { Type::Bool } else { Type::Invalid };
         let expression = ctx.with_expected_type(body_expected_type, |ctx| {
             Expression::from_expression_node(node.Expression(), ctx)
         });
+        ctx.end_closure_narrowing(outer_narrowed, &expression);
         ctx.local_variables.pop();
 
         let body_ty = expression.ty();
@@ -3185,16 +3349,17 @@ fn continue_lookup_within_element(
 }
 
 fn maybe_lookup_object(
-    mut base: LookupResult,
+    base: LookupResult,
     it: impl Iterator<Item = crate::parser::SyntaxToken>,
     ctx: &mut LookupCtx,
 ) -> Option<LookupResult> {
+    let mut base = ctx.narrow_lookup_result(base);
     for next in it {
         let next_str = crate::parser::normalize_identifier(next.text());
         ctx.current_token = Some(next.clone().into());
         match base.lookup(ctx, &next_str) {
             Some(r) => {
-                base = r;
+                base = ctx.narrow_lookup_result(r);
             }
             None => {
                 if let Some(minus_pos) = next.text().find('-')
@@ -3320,6 +3485,8 @@ fn resolve_two_way_bindings_for_element(
                 local_variables: Vec::new(),
                 expected_type_probe: None,
                 value_discarded: false,
+                narrowed: Vec::new(),
+                pure_context: true,
             };
 
             // Only the alias-only case stores the two-way binding in the expression slot;

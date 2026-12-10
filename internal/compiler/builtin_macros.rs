@@ -668,7 +668,7 @@ fn to_debug_string(
             let tmp = symbol_counters.generate_name("debug_opt_");
             let read_tmp = || Expression::ReadLocalVariable { name: tmp.clone(), ty: ty.clone() };
             let value = to_debug_string(
-                Expression::Unwrap { base: Box::new(read_tmp()) },
+                Expression::Unwrap { base: Box::new(read_tmp()), checked: true },
                 node,
                 diag,
                 symbol_counters,
