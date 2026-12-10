@@ -15,4 +15,4 @@ language = "Slint"
 
 [grammars.slint]
 repository = "https://github.com/DreamLogics/tree-sitter-slint.git"
-commit = "a93fbd877dbf1ca8ce0b1475bbfd1e685a6b29a8"
+commit = "d97f0d239bf08a267e8568952728297171bb163c"

@@ -1,6 +1,6 @@
 ---
 title: Optional Types
-description: Experimental optional types, the null literal, the ?? and ! operators, and narrowing with null checks.
+description: Experimental optional types, the null literal, the ??, ! and ?. operators, and narrowing with null checks.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -67,6 +67,36 @@ export component Example {
 If `a` is `null`, `a!` reads the default value of the type, such as `0` or `""`.
 Debug builds and the interpreter also print a warning, so that you can find the mistake.
 
+## Reading Members With `?.`
+
+`a?.b` reads the member `b` of `a`, or gives `null` if `a` is `null`.
+Use it for struct fields, for members such as `character-count`, and for member functions such as `to-uppercase()`.
+The result is a `U?` for a member of type `U`, and a member that's already a `U?` stays a `U?`.
+
+```slint
+export struct Address { street: string, city: string? }
+export struct User { name: string, address: Address? }
+
+export component Card {
+    in property <User?> user;
+
+    out property <string?> street: user?.address?.street;
+    out property <string> city: user?.address?.city ?? "unknown";
+    out property <int?> name-length: user?.name.character-count;
+}
+```
+
+If `a` is `null`, the rest of the chain doesn't run.
+In `user?.name.character-count`, `.character-count` applies to the `name` of a `user` that isn't `null`, so it needs no `?.`.
+The arguments of a member function that doesn't run aren't evaluated either.
+Parentheses end the chain, so `(user?.address).street` is an error: write `(user?.address)?.street`.
+
+`.` on a `T?` is an error.
+Use `?.`, unwrap the value first with `!` or `??`, or check for `null` as shown below.
+
+A chain can't end in an array, since `[T]?` isn't supported.
+Read a member of the array instead, such as `user?.tags.length`.
+
 ## Comparing With `null`
 
 Use `==` and `!=` to check for a value:
@@ -104,7 +134,7 @@ export component Example {
 A check narrows function parameters, `let` locals, properties of elements and globals, the model data of a `for`, and struct fields of these, such as `user.address.city`.
 
 - `x != null` narrows `x` in the true branch of an `if` or `? :`, and `x == null` narrows it in the `else` branch.
-- `!` swaps the branches.
+- `!` swaps the branches, and `a?.b != null` also narrows `a`.
 - `a && b` narrows what `a` proves in `b`, and `a || b` narrows what `!a` proves in `b`.
 - After `if x == null { return ...; }`, `x` stays narrowed for the rest of the block.
 - After an `if`, a value stays narrowed if every branch that doesn't return leaves it narrowed.
@@ -161,3 +191,4 @@ export component Example {
 ## Current Limitations
 
 You can't animate an optional property.
+You can't assign through `?.`, as in `user?.name = "a"`: check for `null` first, and assign in the narrowed branch.

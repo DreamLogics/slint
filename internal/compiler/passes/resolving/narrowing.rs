@@ -125,7 +125,7 @@ fn non_null_paths(expr: &Expression, locals: &mut Vec<(SmolStr, NarrowPath)>) ->
     }
     match expr {
         Expression::Cast { from, to: Type::Optional(_) } => non_null_paths(from, locals),
-        // A conversion from `T?` to `U?`: the value of `tmp`, and then the converted value.
+        // A `?.` chain, or a conversion from `T?` to `U?`: the value of `tmp`, and then `rest`.
         Expression::CodeBlock(statements) => match statements.as_slice() {
             [
                 Expression::StoreLocalVariable { name, value },

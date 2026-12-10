@@ -334,6 +334,14 @@ pub(crate) fn completion_at(
                 completion_items_from_lookup(&optional_value(base), ctx, snippet_support)
             });
         }
+    } else if let Some(member_access) = syntax_nodes::OptionalMemberAccess::new(node.clone()) {
+        let question_dot = member_access.child_token(SyntaxKind::QuestionDot)?;
+        if offset >= question_dot.text_range().end() {
+            return with_lookup_ctx(document_cache, node, Some(offset), |ctx| {
+                let base = Expression::from_expression_node(member_access.Expression(), ctx);
+                completion_items_from_lookup(&optional_value(base), ctx, snippet_support)
+            });
+        }
     } else if let Some(q) = syntax_nodes::QualifiedName::new(node.clone()) {
         match q.parent()?.kind() {
             SyntaxKind::Element => {
@@ -979,7 +987,7 @@ fn resolve_expression_scope(
     Some(r)
 }
 
-/// The value of `base` if it's a `T?`, whose members a `null` check makes available.
+/// The value of `base` if it's a `T?`, whose members a `null` check or `?.` makes available.
 fn optional_value(base: impl Into<LookupResult>) -> LookupResult {
     match base.into() {
         LookupResult::Expression { expression, deprecated }
@@ -1732,10 +1740,22 @@ mod tests {
     }
 
     #[test]
-    fn in_narrowed_optional() {
-        let source = "struct Address { street: string } struct User { name: string, address: Address? } component Foo { property <User?> user; property <string> beta: user != null ? user.🔺; }";
-        let res = get_completions_experimental(source).unwrap_or_default();
-        assert!(res.iter().any(|ci| ci.label == "address"), "{res:?}");
+    fn in_optional_member_access() {
+        let structs =
+            "struct Address { street: string } struct User { name: string, address: Address? }";
+        for (expr, member) in [
+            ("user?.🔺", "name"),
+            ("user?.na🔺", "name"),
+            ("user?.address?.🔺", "street"),
+            ("user?.name.🔺", "character-count"),
+            ("user != null ? user.🔺", "address"),
+        ] {
+            let source = format!(
+                "{structs} component Foo {{ property <User?> user; property <string?> beta: {expr}; }}"
+            );
+            let res = get_completions_experimental(&source).unwrap_or_default();
+            assert!(res.iter().any(|ci| ci.label == member), "{source}: {res:?}");
+        }
     }
 
     #[test]

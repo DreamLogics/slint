@@ -78,6 +78,9 @@ pub struct LookupCtx<'a> {
 
     /// Whether the expression can't assign properties, such as a binding or a `pure` function
     pub(crate) pure_context: bool,
+
+    /// The local and the value for each `?.` of the optional chain being resolved
+    pub(crate) optional_chain: Vec<(SmolStr, Expression)>,
 }
 
 impl<'a> LookupCtx<'a> {
@@ -103,6 +106,7 @@ impl<'a> LookupCtx<'a> {
             value_discarded: false,
             narrowed: Vec::new(),
             pure_context: true,
+            optional_chain: Vec::new(),
         }
     }
 

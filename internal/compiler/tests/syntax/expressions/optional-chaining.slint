@@ -1,0 +1,64 @@
+// Copyright © SixtyFPS GmbH <info@slint.dev>
+// SPDX-License-Identifier: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0
+
+struct Address {
+    street: string,
+    city: string?,
+}
+
+struct User {
+    name: string,
+    address: Address?,
+    tags: [string],
+}
+
+export component TestCase {
+    in-out property <User?> user;
+    in property <User> plain-user;
+    in property <string?> text;
+
+    // Result types: a member of type `U` gives `U?`, and a `U?` stays a `U?`
+    out property <string?> street: user?.address?.street;
+    out property <string?> city: user?.address?.city;
+    out property <string> city-or-default: user?.address?.city ?? "unknown";
+    out property <int?> name-length: user?.name.character-count;
+    out property <string?> upper: text?.to-uppercase();
+    out property <int?> tag-count: user?.tags.length;
+    out property <string?> first-tag: user?.tags[0];
+    out property <string?> unwrapped: user!.address?.street;
+    out property <string> unwrapped-in-chain: user?.address!.street ?? "";
+
+    // The chain ends at the parentheses
+    out property <string?> parenthesized: (user?.address)?.street;
+    out property <string?> parenthesized-dot: (user?.address).street;
+//                                                            >    <error{Cannot access the field 'street' of Address?. Use '?.' to read it as an optional value, or unwrap the value first with '!' or '??'}
+
+    // `?.` needs an optional, and `.` needs a value that isn't optional
+    out property <string> not-optional: plain-user?.name;
+//                                      >        <error{'?.' reads a member of an optional value, but this value is 'User'. Use '.' instead}
+    out property <string?> dot-on-optional: user.name;
+//                                               >  <error{Cannot access the field 'name' of User?. Use '?.' to read it as an optional value, or unwrap the value first with '!' or '??'}
+    out property <string?> unknown-field: user?.nickname;
+//                                              >      <error{Cannot access the field 'nickname'}
+
+    // A chain can't end in an array
+    out property <int> tags: user?.tags;
+//                           >        <error{'?.' can't read an array, since '[string]?' isn't supported. Read a member of the array, such as 'length', or use '??' to provide a fallback before the '?.'}
+
+    // The result is optional
+    out property <string> not-unwrapped: user?.name;
+//                                       >         <error{Cannot convert string? to string. Use '??' to provide a fallback value, or '!' to unwrap the value}
+
+    // A narrowed value takes `.`
+    out property <string> narrowed: user != null ? user.name : "";
+    out property <string> narrowed-by-chain: user?.address != null ? user.address.street : "";
+
+    callback assign();
+    assign => {
+        user?.name = "a";
+//      >         <error{Assignment through '?.' isn't supported. Check for 'null' first, such as with 'if (a != null) { a.b = ...; }'}
+        if (user != null) {
+            user.name = "a";
+        }
+    }
+}

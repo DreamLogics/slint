@@ -346,6 +346,7 @@ declare_syntax! {
         Bang -> "!",
         Dot -> ".",
         QuestionQuestion -> "??",
+        QuestionDot -> "?.",
         Question -> "?",
         Dollar -> "$",
         At -> "@",
@@ -420,7 +421,7 @@ declare_syntax! {
         Expression-> [ ?Expression, ?FunctionCallExpression, ?IndexExpression, ?SelfAssignment,
                        ?ConditionalExpression, ?QualifiedName, ?BinaryExpression, ?NullCoalesceExpression,
                        ?Array, ?ObjectLiteral, ?UnaryOpExpression, ?UnwrapExpression, ?CodeBlock, ?StringTemplate, ?AtImageUrl, ?AtGradient, ?AtTr,
-                       ?MemberAccess, ?AtKeys, ?Closure ],
+                       ?MemberAccess, ?OptionalMemberAccess, ?AtKeys, ?Closure ],
         /// Concatenate the children Expressions and StringLiteral to make a string
         StringTemplate -> [*Expression],
         /// `@image-url("foo.png")`
@@ -456,6 +457,8 @@ declare_syntax! {
         UnwrapExpression -> [Expression],
         /// `(foo).bar`, where `foo` is the base expression, and `bar` is a Identifier.
         MemberAccess -> [Expression],
+        /// `foo?.bar`, where `foo` is the base expression, and `bar` is a Identifier.
+        OptionalMemberAccess -> [Expression],
         /// `[ ... ]`
         Array -> [ *Expression ],
         /// `{ foo: bar }`

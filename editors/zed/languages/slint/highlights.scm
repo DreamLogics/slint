@@ -98,6 +98,9 @@
 (unwrap_expression
   "!" @operator)
 
+(optional_member_access
+  "?." @operator)
+
 [
   (comparison_operator)
   (mult_prec_operator)

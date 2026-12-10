@@ -84,6 +84,7 @@ fn resolve_expression(
             value_discarded: false,
             narrowed: Vec::new(),
             pure_context,
+            optional_chain: Vec::new(),
         };
         lookup_ctx.expected_type = lookup_ctx.return_type().clone();
 
@@ -752,7 +753,7 @@ impl Expression {
                         return Self::from_qualified_name_node(node.into(), ctx);
                     }
                     SyntaxKind::FunctionCallExpression => {
-                        let expr = Self::from_function_call_node(node.clone().into(), ctx);
+                        let expr = Self::from_postfix_node(&node, ctx);
                         // Invoking a callback from a handler is the one call the
                         // Slint SC subset has.
                         #[cfg(feature = "slint-sc")]
@@ -771,13 +772,13 @@ impl Expression {
                         }
                         return expr;
                     }
-                    SyntaxKind::MemberAccess => {
-                        return Self::from_member_access_node(node.into(), ctx);
+                    SyntaxKind::MemberAccess | SyntaxKind::OptionalMemberAccess => {
+                        return Self::from_postfix_node(&node, ctx);
                     }
                     SyntaxKind::IndexExpression => {
                         #[cfg(feature = "slint-sc")]
                         ctx.diag.slint_sc_error("Index expressions are", &node);
-                        return Self::from_index_expression_node(node.into(), ctx);
+                        return Self::from_postfix_node(&node, ctx);
                     }
                     SyntaxKind::SelfAssignment => {
                         #[cfg(feature = "slint-sc")]
@@ -793,7 +794,7 @@ impl Expression {
                         return Self::from_unaryop_expression_node(node.into(), ctx);
                     }
                     SyntaxKind::UnwrapExpression => {
-                        return Self::from_unwrap_expression_node(node.into(), ctx);
+                        return Self::from_postfix_node(&node, ctx);
                     }
                     SyntaxKind::NullCoalesceExpression => {
                         return Self::from_null_coalesce_expression_node(node.into(), ctx);
@@ -1935,6 +1936,14 @@ impl Expression {
             let field = ma.child_token(SyntaxKind::Identifier);
             let sl = field.to_source_location();
             (maybe_lookup_object(base.into(), field.clone().into_iter(), ctx), sl)
+        } else if let Some(oma) = func_expr.OptionalMemberAccess() {
+            let base = Self::from_optional_chain_base(oma.Expression(), &oma, ctx);
+            let field = oma.child_token(SyntaxKind::Identifier);
+            let sl = field.to_source_location();
+            match base {
+                Expression::Invalid => (None, sl),
+                base => (maybe_lookup_object(base.into(), field.clone().into_iter(), ctx), sl),
+            }
         } else {
             if Self::from_expression_node(func_expr, ctx).ty() == Type::Invalid {
                 assert!(ctx.diag.has_errors());
@@ -2120,6 +2129,137 @@ impl Expression {
         )
     }
 
+    /// Resolve a member access, call, index, or `!`, which can be part of an optional chain.
+    fn from_postfix_node(node: &SyntaxNode, ctx: &mut LookupCtx) -> Expression {
+        let chain_start = ctx.optional_chain.len();
+        let expr = match node.kind() {
+            SyntaxKind::FunctionCallExpression => {
+                Self::from_function_call_node(node.clone().into(), ctx)
+            }
+            SyntaxKind::MemberAccess => Self::from_member_access_node(node.clone().into(), ctx),
+            SyntaxKind::OptionalMemberAccess => {
+                Self::from_optional_member_access_node(node.clone().into(), ctx)
+            }
+            SyntaxKind::IndexExpression => {
+                Self::from_index_expression_node(node.clone().into(), ctx)
+            }
+            SyntaxKind::UnwrapExpression => {
+                Self::from_unwrap_expression_node(node.clone().into(), ctx)
+            }
+            _ => unreachable!(),
+        };
+        Self::end_optional_chain(expr, chain_start, node, ctx)
+    }
+
+    fn from_optional_member_access_node(
+        node: syntax_nodes::OptionalMemberAccess,
+        ctx: &mut LookupCtx,
+    ) -> Expression {
+        let base = Self::from_optional_chain_base(node.Expression(), &node, ctx);
+        if matches!(base, Expression::Invalid) {
+            return base;
+        }
+        let field = node.child_token(SyntaxKind::Identifier);
+        Self::from_lookup_result(
+            maybe_lookup_object(base.into(), field.clone().into_iter(), ctx),
+            ctx,
+            &field,
+        )
+    }
+
+    /// Resolve `base_n`, the base of the `?.` in `node`, and add it to the optional chain.
+    /// Return the base's value for when it isn't `null`.
+    fn from_optional_chain_base(
+        base_n: syntax_nodes::Expression,
+        node: &dyn Spanned,
+        ctx: &mut LookupCtx,
+    ) -> Expression {
+        let base = narrowing::without_narrowing(Self::from_expression_node(base_n.clone(), ctx));
+        if crate::reject_experimental_feature(
+            ctx.diag,
+            ctx.type_register,
+            crate::ExperimentalFeature::OptionalTypes,
+            "?.",
+            node,
+        ) {
+            return Expression::Invalid;
+        }
+        match base.ty() {
+            ty @ Type::Optional(_) => {
+                let name = ctx.symbol_counters.generate_name("tmpopt_chain_");
+                ctx.optional_chain.push((name.clone(), base));
+                let read = Expression::ReadLocalVariable { name, ty };
+                Expression::Unwrap { base: Box::new(read), checked: true }
+            }
+            Type::Invalid => Expression::Invalid,
+            ty => {
+                ctx.diag.push_error(
+                    format!(
+                        "'?.' reads a member of an optional value, but this value is '{ty}'. Use '.' instead"
+                    ),
+                    &base_n,
+                );
+                Expression::Invalid
+            }
+        }
+    }
+
+    /// Return `expr` in a `null` check for each `?.` since `chain_start`, if the postfix `node`
+    /// ends their optional chain.
+    fn end_optional_chain(
+        expr: Expression,
+        chain_start: usize,
+        node: &SyntaxNode,
+        ctx: &mut LookupCtx,
+    ) -> Expression {
+        if ctx.optional_chain.len() == chain_start
+            || node.node.parent().is_some_and(|expression| continues_optional_chain(&expression))
+        {
+            return expr;
+        }
+        let links = ctx.optional_chain.split_off(chain_start);
+        let ty = expr.ty();
+        let target = match &ty {
+            Type::Invalid => return Expression::Invalid,
+            Type::Optional(_) => ty,
+            Type::Array(_) => {
+                ctx.diag.push_error(
+                    format!(
+                        "'?.' can't read an array, since '{ty}?' isn't supported. Read a member of the array, such as 'length', or use '??' to provide a fallback before the '?.'"
+                    ),
+                    node,
+                );
+                return Expression::Invalid;
+            }
+            _ if ty.is_valid_optional_inner() => Type::Optional(ty.into()),
+            _ => {
+                ctx.diag.push_error(format!("'?.' can't read a value of type '{ty}'"), node);
+                return Expression::Invalid;
+            }
+        };
+        let mut result =
+            expr.maybe_convert_to(target.clone(), None, ctx.diag, &ctx.symbol_counters);
+        for (name, value) in links.into_iter().rev() {
+            let value_ty = value.ty();
+            let read = Expression::ReadLocalVariable { name: name.clone(), ty: value_ty.clone() };
+            result = Expression::CodeBlock(vec![
+                Expression::StoreLocalVariable { name, value: Box::new(value) },
+                Expression::Condition {
+                    condition: Box::new(Expression::BinaryExpression {
+                        lhs: Box::new(read),
+                        rhs: Box::new(Expression::default_value_for_type(&value_ty)),
+                        op: '=',
+                        source_location: None,
+                    }),
+                    true_expr: Box::new(Expression::default_value_for_type(&target)),
+                    false_expr: Box::new(result),
+                    source_location: None,
+                },
+            ]);
+        }
+        result
+    }
+
     fn from_self_assignment_node(
         node: syntax_nodes::SelfAssignment,
         ctx: &mut LookupCtx,
@@ -2139,7 +2279,13 @@ impl Expression {
             .unwrap_or('_');
         // `=` can assign `null` to a narrowed `T?`.
         let mut lhs = if op == '=' { narrowing::without_narrowing(lhs) } else { lhs };
-        if lhs.ty() != Type::Invalid {
+        if is_optional_chain(&lhs_n) {
+            ctx.diag.push_error(
+                "Assignment through '?.' isn't supported. Check for 'null' first, such as with 'if (a != null) { a.b = ...; }'".into(),
+                &lhs_n,
+            );
+            lhs = Expression::Invalid;
+        } else if lhs.ty() != Type::Invalid {
             lhs.try_set_rw(ctx, if op == '=' { "Assignment" } else { "Self assignment" }, &node);
         }
         let ty = lhs.ty();
@@ -3110,6 +3256,40 @@ fn lookup_qualified_name_node(
     }
 }
 
+/// Whether the expression `node` is the base of a member access, call, index, or `!`, which
+/// continues its optional chain.
+fn continues_optional_chain(node: &rowan::SyntaxNode<crate::parser::Language>) -> bool {
+    node.parent().is_some_and(|parent| match parent.kind() {
+        SyntaxKind::MemberAccess
+        | SyntaxKind::OptionalMemberAccess
+        | SyntaxKind::UnwrapExpression => true,
+        SyntaxKind::FunctionCallExpression | SyntaxKind::IndexExpression => {
+            parent.first_child().as_ref() == Some(node)
+        }
+        _ => false,
+    })
+}
+
+/// Whether `node` is an optional chain: a `?.`, followed by member accesses, calls, indexes,
+/// or `!`.
+fn is_optional_chain(node: &SyntaxNode) -> bool {
+    let mut node = node.node.clone();
+    loop {
+        let Some(child) = node.first_child() else { return false };
+        match child.kind() {
+            SyntaxKind::OptionalMemberAccess => return true,
+            SyntaxKind::MemberAccess
+            | SyntaxKind::FunctionCallExpression
+            | SyntaxKind::IndexExpression
+            | SyntaxKind::UnwrapExpression => match child.first_child() {
+                Some(base) => node = base,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+}
+
 fn resolve_slot_reference_element(
     name: &str,
     ctx: &mut LookupCtx,
@@ -3399,6 +3579,9 @@ fn maybe_lookup_object(
                     LookupResult::Expression { expression, .. } => {
                         let ty_descr = match expression.ty() {
                             Type::Struct { .. } => suggestion,
+                            ty @ Type::Optional(_) => format!(
+                                " of {ty}. Use '?.' to read it as an optional value, or unwrap the value first with '!' or '??'"
+                            ),
                             Type::Float32
                                 if ctx.property_type == Type::Model
                                     && matches!(
@@ -3487,6 +3670,7 @@ fn resolve_two_way_bindings_for_element(
                 value_discarded: false,
                 narrowed: Vec::new(),
                 pure_context: true,
+                optional_chain: Vec::new(),
             };
 
             // Only the alias-only case stores the two-way binding in the expression slot;
