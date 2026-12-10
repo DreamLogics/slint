@@ -514,6 +514,7 @@ module.exports = grammar({
           $.simple_identifier,
           $.function_call,
           $.member_access,
+          $.optional_member_access,
           $.unary_expression,
           $.unwrap_expression,
           $.binary_expression,
@@ -605,6 +606,13 @@ module.exports = grammar({
             $.expression,
           ),
         ),
+      ),
+
+    // `base?.member`: `null` if `base` is `null`
+    optional_member_access: ($) =>
+      prec.left(
+        17,
+        seq(field("base", $.expression), "?.", field("member", $.expression)),
       ),
 
     unary_expression: ($) =>

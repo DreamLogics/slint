@@ -3046,7 +3046,7 @@ fn component_container_requires_its_feature() {
 
 #[test]
 fn optional_types_require_their_feature() {
-    let source = "export component Test { in property <int?> a; out property <int> b: c ?? 1; out property <int> d: c!; property <int> c; out property <bool> e: c == null; }";
+    let source = "export component Test { in property <int?> a; out property <int> b: c ?? 1; out property <int> d: c!; property <int> c; out property <bool> e: c == null; out property <int> f: c?.abs(); }";
     let mut compiler_config =
         CompilerConfiguration::new(crate::generator::OutputFormat::Interpreter);
     compiler_config.experimental_features = crate::ExperimentalFeatures::default();
@@ -3055,8 +3055,8 @@ fn optional_types_require_their_feature() {
     let (_, diag, _) = spin_on::spin_on(crate::compile_syntax_node(node, diag, compiler_config));
     let errors = diag.iter().filter(|d| d.level() == crate::diagnostics::DiagnosticLevel::Error);
     let messages = errors.map(|d| d.message().to_string()).collect::<Vec<_>>();
-    assert_eq!(messages.len(), 4, "{messages:?}");
-    for what in ["T?", "??", "!", "null"] {
+    assert_eq!(messages.len(), 5, "{messages:?}");
+    for what in ["T?", "??", "!", "null", "?."] {
         let expected = format!("'{what}' is experimental. Add 'optional-types'");
         assert!(messages.iter().any(|m| m.starts_with(&expected)), "{messages:?}");
     }

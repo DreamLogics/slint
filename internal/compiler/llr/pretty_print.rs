@@ -583,7 +583,7 @@ impl<'a, T> Display for DisplayExpression<'a, T> {
                 write!(f, "({} {} {})", e(lhs), op, e(rhs))
             }
             Expression::UnaryOp { sub, op } => write!(f, "{}{}", op, e(sub)),
-            Expression::Unwrap { base } => write!(f, "{}!", e(base)),
+            Expression::Unwrap { base, .. } => write!(f, "{}!", e(base)),
             Expression::NullCoalesce { base, fallback } => {
                 write!(f, "({} ?? {})", e(base), e(fallback))
             }

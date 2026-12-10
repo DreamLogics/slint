@@ -345,10 +345,12 @@ pub enum Expression {
     },
 
     /// `base!`: the value of the `T?` `base`.
-    /// Without a value, it's the default value of `T`,
-    /// and debug builds and the interpreter print a warning.
+    /// Without a value, it's the default value of `T`.
+    /// Unless `checked` is set, debug builds and the interpreter then print a warning.
     Unwrap {
         base: Box<Expression>,
+        /// Whether the compiler checked that `base` isn't `null`, such as for a narrowed read.
+        checked: bool,
     },
 
     /// `base ?? fallback`: the value of the `T?` `base`, or `fallback` if it has no value.
@@ -646,7 +648,7 @@ impl Expression {
                 binary_expression_ty(*op, || lhs.ty(), || rhs.ty())
             }
             Expression::UnaryOp { sub, .. } => sub.ty(),
-            Expression::Unwrap { base } => match base.ty() {
+            Expression::Unwrap { base, .. } => match base.ty() {
                 Type::Optional(inner) => (*inner).clone(),
                 _ => Type::Invalid,
             },
@@ -728,7 +730,7 @@ impl Expression {
                 visitor(rhs);
             }
             Expression::UnaryOp { sub, .. } => visitor(sub),
-            Expression::Unwrap { base } => visitor(base),
+            Expression::Unwrap { base, .. } => visitor(base),
             Expression::NullCoalesce { base, fallback } => {
                 visitor(base);
                 visitor(fallback);
@@ -881,7 +883,7 @@ impl Expression {
                 visitor(rhs);
             }
             Expression::UnaryOp { sub, .. } => visitor(sub),
-            Expression::Unwrap { base } => visitor(base),
+            Expression::Unwrap { base, .. } => visitor(base),
             Expression::NullCoalesce { base, fallback } => {
                 visitor(base);
                 visitor(fallback);
@@ -1057,7 +1059,7 @@ impl Expression {
                 lhs.is_constant(ga) && rhs.is_constant(ga)
             }
             Expression::UnaryOp { sub, .. } => sub.is_constant(ga),
-            Expression::Unwrap { base } => base.is_constant(ga),
+            Expression::Unwrap { base, .. } => base.is_constant(ga),
             Expression::NullCoalesce { base, fallback } => {
                 base.is_constant(ga) && fallback.is_constant(ga)
             }
@@ -1161,8 +1163,9 @@ impl Expression {
                         from: Box::new(Expression::NullLiteral),
                         to: ty,
                     };
-                    let converted = Expression::Unwrap { base: Box::new(read_tmp()) }
-                        .maybe_convert_to((**inner).clone(), node, diag, symbol_counters);
+                    let converted =
+                        Expression::Unwrap { base: Box::new(read_tmp()), checked: true }
+                            .maybe_convert_to((**inner).clone(), node, diag, symbol_counters);
                     Expression::CodeBlock(vec![
                         Expression::StoreLocalVariable { name: tmp.clone(), value: Box::new(self) },
                         Expression::Condition {
@@ -1661,6 +1664,7 @@ impl Expression {
                 }
             }
             Expression::StructFieldAccess { base, .. } => base.try_set_rw(ctx, what, node),
+            Expression::Unwrap { base, checked: true } => base.try_set_rw(ctx, what, node),
             Expression::RepeaterModelReference { .. } => true,
             Expression::ArrayIndex { array, .. } => array.try_set_rw(ctx, what, node),
             _ => {
@@ -2109,7 +2113,7 @@ pub fn pretty_print(f: &mut dyn std::fmt::Write, expression: &Expression) -> std
             write!(f, "{op}")?;
             pretty_print(f, sub)
         }
-        Expression::Unwrap { base } => {
+        Expression::Unwrap { base, .. } => {
             pretty_print(f, base)?;
             write!(f, "!")
         }

@@ -9,6 +9,21 @@ export struct Item {
     preset: int? = 2,
 }
 
+export struct Address {
+    street: string,
+    city: string?,
+}
+
+export struct User {
+    name: string,
+    address: Address?,
+    tags: [string],
+}
+
+global Config {
+    in-out property <int?> limit: 4;
+}
+
 component Child {
     in-out property <string?> value;
 }
@@ -27,8 +42,22 @@ export component TestCase inherits Rectangle {
     property <float?> float-sum: 0.1 + 0.2;
     in-out property <[int?]> values: [1, null, 3];
 
+    in-out property <User?> user: { name: "ann", address: { street: "main" }, tags: ["a", "b"] };
+    in-out property <User?> nobody;
+    in-out property <int> bumps;
+    in-out property <bool?> chain-result;
+
     child := Child {
         value <=> root.maybe-text;
+    }
+
+    for value in values: Rectangle {
+        property <int> doubled: value != null ? value * 2 : -1;
+        init => {
+            if (value != null && value > 2) {
+                bumps += value - value;
+            }
+        }
     }
 
     init => {
@@ -45,6 +74,69 @@ export component TestCase inherits Rectangle {
         return null;
     }
 
+    function narrow-parameter(value: int?) -> int {
+        if (value == null) {
+            return -1;
+        }
+        return value * 2;
+    }
+    function narrow-local(flag: bool) -> int {
+        let x: int? = flag ? 3 : null;
+        if (x != null && x > 2) {
+            return x;
+        }
+        return 0;
+    }
+    function narrow-or(value: int?) -> bool {
+        return value == null || value > 10;
+    }
+    function narrow-chain(u: User?) -> string {
+        if (u?.address?.city == null) {
+            return "none";
+        }
+        return u.address.city;
+    }
+    function bump() -> string {
+        bumps += 1;
+        return "a";
+    }
+
+    callback assign-and-read() -> int;
+    assign-and-read => {
+        if (maybe-int == null) {
+            maybe-int = 5;
+        }
+        maybe-int += 1;
+        let result = maybe-int;
+        maybe-int = null;
+        return result;
+    }
+    callback rename();
+    rename => {
+        if (user != null && user.address != null) {
+            user.name = "bob";
+            user.address.city = "paris";
+        }
+    }
+    callback run-chain();
+    run-chain => {
+        chain-result = nobody?.name.starts-with(bump());
+        chain-result = user?.name.starts-with(bump());
+    }
+
+    out property <bool> test-narrowing: narrow-parameter(null) == -1 && narrow-parameter(4) == 8
+        && narrow-local(true) == 3 && narrow-local(false) == 0
+        && narrow-or(null) && !narrow-or(3) && narrow-or(11)
+        && (some-int != null ? some-int + 1 : 0) == 43 && (maybe-int == null ? 0 : maybe-int) == 0
+        && (Config.limit != null ? Config.limit : 0) == 4
+        && item.count != null && item.count > 2
+        && narrow-chain(user) == "none" && narrow-chain(null) == "none";
+    out property <bool> test-chaining: user?.address?.street == "main" && user?.address?.city == null
+        && (user?.address?.city ?? "unknown") == "unknown" && nobody?.address?.street == null
+        && user?.name.character-count == 3 && user?.name.to-uppercase() == "ANN"
+        && nobody?.name.to-uppercase() == null
+        && user?.tags.length == 2 && user?.tags[1] == "b" && (user?.address)?.street == "main"
+        && user!.address?.street == "main" && (nobody?.tags.length ?? 7) == 7;
     out property <bool> test-default: maybe-int == null && maybe-text == null && null == maybe-int;
     out property <bool> test-widening: some-int == 42 && some-int != null && maybe-length == 10px && maybe-color == Colors.red;
     out property <bool> test-coalesce: (maybe-int ?? 7) == 7 && (some-int ?? 7) == 42
@@ -59,7 +151,8 @@ export component TestCase inherits Rectangle {
     out property <bool> test-conversion: float-from-int == 42.0 && conditional == 5
         && float-sum == 0.3 && some-int != 42.5 && (maybe-int == null ? some-int : 2.5) == 42;
     out property <bool> test: test-default && test-widening && test-coalesce && test-unwrap && test-enum
-        && test-struct && test-function && test-conversion && test-array && test-two-way;
+        && test-struct && test-function && test-conversion && test-array && test-two-way
+        && test-narrowing && test-chaining;
 }
 
 /*
@@ -75,7 +168,21 @@ assert!(instance.get_test_function());
 assert!(instance.get_test_conversion());
 assert!(instance.get_test_array());
 assert!(instance.get_test_two_way());
+assert!(instance.get_test_narrowing());
+assert!(instance.get_test_chaining());
 assert!(instance.get_test());
+
+assert_eq!(instance.invoke_assign_and_read(), 6);
+assert_eq!(instance.get_maybe_int(), None);
+instance.invoke_rename();
+let user = instance.get_user().unwrap();
+assert_eq!(user.name, "bob");
+assert_eq!(user.address.unwrap().city, Some("paris".into()));
+assert!(!instance.get_test_chaining());
+assert_eq!(instance.get_bumps(), 0);
+instance.invoke_run_chain();
+assert_eq!(instance.get_bumps(), 1);
+assert_eq!(instance.get_chain_result(), Some(false));
 
 assert_eq!(instance.get_maybe_int(), None);
 assert_eq!(instance.get_some_int(), Some(42));
@@ -110,7 +217,21 @@ assert(instance.get_test_function());
 assert(instance.get_test_conversion());
 assert(instance.get_test_array());
 assert(instance.get_test_two_way());
+assert(instance.get_test_narrowing());
+assert(instance.get_test_chaining());
 assert(instance.get_test());
+
+assert(instance.invoke_assign_and_read() == 6);
+assert(!instance.get_maybe_int().has_value());
+instance.invoke_rename();
+auto user = *instance.get_user();
+assert(user.name == "bob");
+assert(user.address->city == std::optional<slint::SharedString>("paris"));
+assert(!instance.get_test_chaining());
+assert(instance.get_bumps() == 0);
+instance.invoke_run_chain();
+assert(instance.get_bumps() == 1);
+assert(instance.get_chain_result() == std::optional<bool>(false));
 
 assert(!instance.get_maybe_int().has_value());
 assert(instance.get_some_int() == std::optional<int>(42));
@@ -134,6 +255,17 @@ assert(instance.get_item().label == std::optional<slint::SharedString>("c"));
 ```js
 var instance = new slint.TestCase({});
 assert(instance.test);
+assert(instance.test_narrowing);
+assert(instance.test_chaining);
+assert.equal(instance.assign_and_read(), 6);
+assert.equal(instance.maybe_int, null);
+instance.rename();
+assert.equal(instance.user.name, "bob");
+assert.equal(instance.user.address.city, "paris");
+assert.equal(instance.bumps, 0);
+instance.run_chain();
+assert.equal(instance.bumps, 1);
+assert.equal(instance.chain_result, false);
 assert.equal(instance.maybe_int, null);
 assert.equal(instance.some_int, 42);
 assert.equal(instance.maybe_text, null);
@@ -153,6 +285,17 @@ assert.equal(instance.item.label, "c");
 ```python
 instance = TestCase()
 assert instance.test
+assert instance.test_narrowing
+assert instance.test_chaining
+assert instance.assign_and_read() == 6
+assert instance.maybe_int is None
+instance.rename()
+assert instance.user.name == "bob"
+assert instance.user.address.city == "paris"
+assert instance.bumps == 0
+instance.run_chain()
+assert instance.bumps == 1
+assert instance.chain_result is False
 assert instance.maybe_int is None
 assert instance.some_int == 42
 assert instance.maybe_text is None

@@ -817,7 +817,8 @@ pub fn eval_expression(ctx: &mut EvalContext, expression: &Expression) -> Value 
         Expression::NumberLiteral(n) => Value::Number(*n),
         Expression::BoolLiteral(b) => Value::Bool(*b),
         Expression::NullLiteral => Value::Null,
-        Expression::Unwrap { base } => match eval_expression(ctx, base) {
+        Expression::Unwrap { base, checked } => match eval_expression(ctx, base) {
+            Value::Null | Value::Void if *checked => default_value_for_type(&expression.ty(&*ctx)),
             Value::Null | Value::Void => {
                 use i_slint_core::debug_log::*;
                 component_context(ctx).dispatch_log_message(LogMessage::new(

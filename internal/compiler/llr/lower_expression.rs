@@ -93,9 +93,10 @@ pub fn lower_expression(
         tree_Expression::NumberLiteral(n, _unit) => llr_Expression::NumberLiteral(*n),
         tree_Expression::BoolLiteral(b) => llr_Expression::BoolLiteral(*b),
         tree_Expression::NullLiteral => llr_Expression::NullLiteral,
-        tree_Expression::Unwrap { base } => {
-            llr_Expression::Unwrap { base: Box::new(lower_expression(base, ctx)) }
-        }
+        tree_Expression::Unwrap { base, checked } => llr_Expression::Unwrap {
+            base: Box::new(lower_expression(base, ctx)),
+            checked: *checked,
+        },
         tree_Expression::NullCoalesce { base, fallback } => llr_Expression::NullCoalesce {
             base: Box::new(lower_expression(base, ctx)),
             fallback: Box::new(lower_expression(fallback, ctx)),
@@ -587,6 +588,21 @@ fn lower_assignment(
             });
 
             llr_Expression::ArrayIndexAssignment { array, index, value }
+        }
+        // A narrowed `T?`: assign the `T` value as a `T?`.
+        tree_Expression::Unwrap { base, .. } => {
+            let value = if op == '=' {
+                rhs.clone()
+            } else {
+                tree_Expression::BinaryExpression {
+                    lhs: Box::new(lhs.clone()),
+                    rhs: Box::new(rhs.clone()),
+                    op,
+                    source_location: None,
+                }
+            };
+            let value = tree_Expression::Cast { from: Box::new(value), to: base.ty() };
+            lower_assignment(base, &value, '=', ctx)
         }
         _ => panic!("not a rvalue"),
     }

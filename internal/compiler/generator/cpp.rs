@@ -4469,8 +4469,9 @@ fn compile_expression(expr: &llr::Expression, ctx: &EvaluationContext) -> String
         })(),
         Expression::BoolLiteral(b) => b.to_string(),
         Expression::NullLiteral => "std::nullopt".into(),
-        Expression::Unwrap { base } => {
-            format!("::slint::private_api::unwrap_optional({})", compile_expression(base, ctx))
+        Expression::Unwrap { base, checked } => {
+            let function = if *checked { "unwrap_checked_optional" } else { "unwrap_optional" };
+            format!("::slint::private_api::{function}({})", compile_expression(base, ctx))
         }
         Expression::NullCoalesce { base, fallback } => (|| {
             let fallback_ty = fallback.ty(ctx);

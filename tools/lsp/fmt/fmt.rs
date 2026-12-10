@@ -223,7 +223,7 @@ fn format_node(
         SyntaxKind::PropertyChangedCallback => {
             return format_property_changed_callback(node, writer, state);
         }
-        SyntaxKind::MemberAccess => {
+        SyntaxKind::MemberAccess | SyntaxKind::OptionalMemberAccess => {
             return format_member_access(node, writer, state);
         }
         SyntaxKind::ImportSpecifier => {
@@ -2259,15 +2259,21 @@ fn format_member_access(
     writer: &mut impl TokenWriter,
     state: &mut FormatState,
 ) -> Result<(), std::io::Error> {
-    let n = syntax_nodes::MemberAccess::from(node.clone());
+    // `foo.bar` or `foo?.bar`
+    let dot = match node.kind() {
+        SyntaxKind::OptionalMemberAccess => SyntaxKind::QuestionDot,
+        _ => SyntaxKind::Dot,
+    };
+    let base = node.child_node(SyntaxKind::Expression);
     // Special case of things like `42 .mod(x)` where a space is needed otherwise it lexes differently
-    let need_space = n.Expression().child_token(SyntaxKind::NumberLiteral).is_some_and(|nl| {
-        !nl.text().contains('.') && nl.text().chars().last().is_some_and(|c| c.is_numeric())
-    });
+    let need_space =
+        base.and_then(|b| b.child_token(SyntaxKind::NumberLiteral)).is_some_and(|nl| {
+            !nl.text().contains('.') && nl.text().chars().last().is_some_and(|c| c.is_numeric())
+        });
     let space_before_dot = if need_space { " " } else { "" };
-    let mut sub = n.children_with_tokens();
+    let mut sub = node.children_with_tokens();
     let _ok = whitespace_to(&mut sub, SyntaxKind::Expression, writer, state, "")?
-        && whitespace_to(&mut sub, SyntaxKind::Dot, writer, state, space_before_dot)?
+        && whitespace_to(&mut sub, dot, writer, state, space_before_dot)?
         && whitespace_to(&mut sub, SyntaxKind::Identifier, writer, state, "")?;
     for n in sub {
         fold(n, writer, state)?;
@@ -2730,6 +2736,7 @@ struct Item {
 component Main {
     property <int ?> a: b??c ?? null;
     property <int> d: a !+e!;
+    property <string?> g: h ?. i?.j . k() ?? l;
     function f(x: int?) -> string? {
         return x?? y;
     }
@@ -2742,6 +2749,7 @@ struct Item {
 component Main {
     property <int?> a: b ?? c ?? null;
     property <int> d: a! + e!;
+    property <string?> g: h?.i?.j.k() ?? l;
     function f(x: int?) -> string? {
         return x ?? y;
     }

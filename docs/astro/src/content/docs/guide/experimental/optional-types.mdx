@@ -1,6 +1,6 @@
 ---
 title: Optional Types
-description: Experimental optional types, the null literal, and the ?? and ! operators.
+description: Experimental optional types, the null literal, the ??, ! and ?. operators, and narrowing with null checks.
 ---
 
 import { Tabs, TabItem } from '@astrojs/starlight/components';
@@ -67,6 +67,36 @@ export component Example {
 If `a` is `null`, `a!` reads the default value of the type, such as `0` or `""`.
 Debug builds and the interpreter also print a warning, so that you can find the mistake.
 
+## Reading Members With `?.`
+
+`a?.b` reads the member `b` of `a`, or gives `null` if `a` is `null`.
+Use it for struct fields, for members such as `character-count`, and for member functions such as `to-uppercase()`.
+The result is a `U?` for a member of type `U`, and a member that's already a `U?` stays a `U?`.
+
+```slint
+export struct Address { street: string, city: string? }
+export struct User { name: string, address: Address? }
+
+export component Card {
+    in property <User?> user;
+
+    out property <string?> street: user?.address?.street;
+    out property <string> city: user?.address?.city ?? "unknown";
+    out property <int?> name-length: user?.name.character-count;
+}
+```
+
+If `a` is `null`, the rest of the chain doesn't run.
+In `user?.name.character-count`, `.character-count` applies to the `name` of a `user` that isn't `null`, so it needs no `?.`.
+The arguments of a member function that doesn't run aren't evaluated either.
+Parentheses end the chain, so `(user?.address).street` is an error: write `(user?.address)?.street`.
+
+`.` on a `T?` is an error.
+Use `?.`, unwrap the value first with `!` or `??`, or check for `null` as shown below.
+
+A chain can't end in an array, since `[T]?` isn't supported.
+Read a member of the array instead, such as `user?.tags.length`.
+
 ## Comparing With `null`
 
 Use `==` and `!=` to check for a value:
@@ -84,6 +114,61 @@ Comparing a `T?` with a `T` compares the values, and `null` is never equal to a 
 Ordering comparisons, such as `<`, need a `T`: use `??` or `!` first.
 
 `debug()` prints `null` for an optional without a value.
+
+## Narrowing With a `null` Check
+
+After a check for `null`, Slint knows that a value isn't `null`, and reads it as a `T` instead of a `T?`.
+This is called narrowing, and it means you don't need `!` in the code that the check guards:
+
+```slint
+export component Example {
+    function label(count: int?) -> string {
+        if count == null {
+            return "empty";
+        }
+        return "\{count} items"; // `count` is an `int` here
+    }
+}
+```
+
+A check narrows function parameters, `let` locals, properties of elements and globals, the model data of a `for`, and struct fields of these, such as `user.address.city`.
+
+- `x != null` narrows `x` in the true branch of an `if` or `? :`, and `x == null` narrows it in the `else` branch.
+- `!` swaps the branches, and `a?.b != null` also narrows `a`.
+- `a && b` narrows what `a` proves in `b`, and `a || b` narrows what `!a` proves in `b`.
+- After `if x == null { return ...; }`, `x` stays narrowed for the rest of the block.
+- After an `if`, a value stays narrowed if every branch that doesn't return leaves it narrowed.
+- Assigning a `T` to a property narrows it, so after `if x == null { x = 0; }`, `x` is narrowed.
+  This doesn't apply to model data, or to a property linked to it with `<=>`, since a model may store a different value.
+
+A narrowed value still converts to a `T?`, so `x ?? 0`, `x == null`, and `x!` keep working.
+Assign `null` to a narrowed property to clear it, and assign to a field of a narrowed struct to change it.
+
+Array elements such as `items[0]`, and the results of function calls, don't narrow, since two reads may give different values.
+A condition such as `if x != null : Text { ... }` doesn't narrow inside the element.
+
+A property binding and a `pure` function can't change properties, so their narrowing lasts until the end of the branch.
+In a callback handler or a function that isn't `pure`, these end the narrowing of every property and model data:
+
+- an assignment to a property or model data,
+- a call to a callback or function that isn't declared `pure`.
+
+```slint
+export component Example {
+    in-out property <int?> count;
+    callback count-changed();
+
+    callback increment();
+    increment => {
+        if count == null {
+            count = 0;
+        }
+        count += 1; // `count` is narrowed by the assignment above
+        count-changed();
+        // `count` is an `int?` again here, since `count-changed()` may have changed it
+    }
+}
+```
 
 ## Optional Types in Native Code
 
@@ -106,4 +191,4 @@ Ordering comparisons, such as `<`, need a `T`: use `??` or `!` first.
 ## Current Limitations
 
 You can't animate an optional property.
-An `if` condition doesn't narrow a `T?` to a `T`, so use `!` inside the branch.
+You can't assign through `?.`, as in `user?.name = "a"`: check for `null` first, and assign in the narrowed branch.

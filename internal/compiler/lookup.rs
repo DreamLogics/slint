@@ -72,6 +72,15 @@ pub struct LookupCtx<'a> {
     /// Whether the value of the expression being resolved is discarded,
     /// such as a statement that isn't the last of a code block.
     pub value_discarded: bool,
+
+    /// The paths that a `null` check narrowed from `T?` to `T` at the current position
+    pub(crate) narrowed: Vec<crate::passes::resolving::NarrowPath>,
+
+    /// Whether the expression can't assign properties, such as a binding or a `pure` function
+    pub(crate) pure_context: bool,
+
+    /// The local and the value for each `?.` of the optional chain being resolved
+    pub(crate) optional_chain: Vec<(SmolStr, Expression)>,
 }
 
 impl<'a> LookupCtx<'a> {
@@ -95,6 +104,9 @@ impl<'a> LookupCtx<'a> {
             local_variables: Default::default(),
             expected_type_probe: None,
             value_discarded: false,
+            narrowed: Vec::new(),
+            pure_context: true,
+            optional_chain: Vec::new(),
         }
     }
 

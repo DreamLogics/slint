@@ -110,6 +110,14 @@ T unwrap_optional(const std::optional<T> &value)
     return T {};
 }
 
+/// The value of `value`, or the default value of `T`, for a value the compiler checked against
+/// `null`.
+template<typename T>
+T unwrap_checked_optional(const std::optional<T> &value)
+{
+    return value ? *value : T {};
+}
+
 /// Value formatting for the testable-property debug channel
 /// (`ItemTreeVTable::element_testable_property_value`).
 /// Mirrors the Rust `i_slint_core::debug_info` encoding,

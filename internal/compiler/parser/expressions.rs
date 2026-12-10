@@ -34,6 +34,7 @@ use super::prelude::*;
 /// a ?? b ?? c
 /// a || b ?? c ? d : e
 /// a! + b.c!.d
+/// a?.b.c?.d(e?.f)!
 /// ```
 pub fn parse_expression(p: &mut impl Parser) -> bool {
     p.peek(); // consume the whitespace so they aren't part of the Expression node
@@ -151,6 +152,16 @@ fn parse_expression_helper(p: &mut impl Parser, precedence: OperatorPrecedence) 
                 }
                 let mut p = p.start_node_at(checkpoint.clone(), SyntaxKind::UnwrapExpression);
                 p.consume(); // '!'
+            }
+            SyntaxKind::QuestionDot => {
+                {
+                    let _ = p.start_node_at(checkpoint.clone(), SyntaxKind::Expression);
+                }
+                let mut p = p.start_node_at(checkpoint.clone(), SyntaxKind::OptionalMemberAccess);
+                p.consume(); // '?.'
+                if !p.expect(SyntaxKind::Identifier) {
+                    return false;
+                }
             }
             _ => break,
         }

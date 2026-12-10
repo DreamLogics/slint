@@ -135,3 +135,77 @@ component Test {
               (expression
                 (value
                   (null_value))))))))))
+
+================================================================================
+optional chaining with ?.
+================================================================================
+
+component Test {
+    property <string?> a: user?.address?.street ?? "";
+    property <int?> b: (user?.address)?.name.character-count;
+    property <string?> c: text?.to-uppercase();
+}
+--------------------------------------------------------------------------------
+
+(sourcefile
+  (component_definition
+    (user_type_identifier)
+    (block
+      (property
+        (type
+          (optional_type
+            (type
+              (builtin_type_identifier))))
+        (simple_identifier)
+        (expression
+          (binary_expression
+            (expression
+              (optional_member_access
+                (expression
+                  (optional_member_access
+                    (expression
+                      (simple_identifier))
+                    (expression
+                      (simple_identifier))))
+                (expression
+                  (simple_identifier))))
+            (null_coalesce)
+            (expression
+              (value
+                (string_value))))))
+      (property
+        (type
+          (optional_type
+            (type
+              (builtin_type_identifier))))
+        (simple_identifier)
+        (expression
+          (member_access
+            (expression
+              (optional_member_access
+                (expression
+                  (parens_op
+                    (expression
+                      (optional_member_access
+                        (expression
+                          (simple_identifier))
+                        (expression
+                          (simple_identifier))))))
+                (expression
+                  (simple_identifier))))
+            (expression
+              (simple_identifier)))))
+      (property
+        (type
+          (optional_type
+            (type
+              (builtin_type_identifier))))
+        (simple_identifier)
+        (expression
+          (optional_member_access
+            (expression
+              (simple_identifier))
+            (expression
+              (function_call
+                (simple_identifier)
+                (arguments)))))))))
